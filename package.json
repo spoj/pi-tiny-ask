@@ -10,7 +10,6 @@
     "check": "tsc --noEmit && npm test"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.137.0",
     "@google/genai": "^2.31.0",
     "openai": "^6.49.0"
   },

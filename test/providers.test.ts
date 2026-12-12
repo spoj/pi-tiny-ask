@@ -58,28 +58,28 @@ for (const modelId of ["claude-sonnet-4-6", "claude-opus-4-6"]) {
     assert.ok(model.maxTokens >= 64_000);
     const result = await run(modelId, { files: ["photo.png", "report.pdf"] });
     assert.equal(requests.length, 1);
-    assert.equal(requests[0].url, "https://api.anthropic.com/v1/messages");
+    assert.equal(requests[0].url, "https://api.anthropic.com/v1/messages?beta=true");
     assert.equal(requests[0].body.max_tokens, model.maxTokens);
     assert.equal(requests[0].body.stream, true);
     assert.deepEqual(requests[0].body.messages[0].content.map((block: any) => block.type), ["text", "image", "document"]);
     assert.deepEqual(result.content, [{ type: "text", text: "ok" }]);
+    assert.equal(result.usage?.totalTokens, 2);
+    assert.equal(result.usage?.cost.total, (model.cost.input + model.cost.output) / 1_000_000);
   });
 }
 
 test("uses resolved Anthropic OAuth as bearer auth with the required identity", async (t) => {
   const token = "sk-ant-oat-test-token";
-  const { run, requests, modelRegistry } = await fixture(t, "anthropic", {
+  const { run, requests } = await fixture(t, "anthropic", {
     type: "oauth", access: token, refresh: "unused", expires: Date.now() + 3_600_000,
   });
   await run("claude-sonnet-4-6", { files: ["photo.png"] });
-  // ask copies the Claude Code version that pi-ai keeps private, so compare it with Pi's own request.
-  await modelRegistry.complete(modelRegistry.find("anthropic", "claude-sonnet-4-6")!, { messages: [{ role: "user", content: "hi", timestamp: 0 }] });
-  assert.equal(requests[0].headers.get("user-agent"), requests[1].headers.get("user-agent"));
+  assert.equal(requests.length, 1);
   assert.equal(requests[0].headers.get("authorization"), `Bearer ${token}`);
   assert.equal(requests[0].headers.get("x-api-key"), null);
   assert.match(requests[0].headers.get("anthropic-beta")!, /oauth-2025-04-20/);
   assert.match(requests[0].headers.get("user-agent")!, /^claude-cli\//);
-  assert.equal(requests[0].body.system, "You are Claude Code, Anthropic's official CLI for Claude.");
+  assert.equal(requests[0].body.system[0].text, "You are Claude Code, Anthropic's official CLI for Claude.");
 });
 
 test("sends Sign in with ChatGPT an unstored, streamed Responses request", async (t) => {
@@ -123,7 +123,7 @@ test("preserves OpenRouter routing with an Anthropic Messages override", async (
   });
   const model = runtime.getModels("openrouter")[0];
   await run(model.id, { api: "anthropic-messages" });
-  assert.equal(requests[0].url, "https://openrouter.ai/api/v1/messages");
+  assert.equal(requests[0].url, "https://openrouter.ai/api/v1/messages?beta=true");
   assert.deepEqual(requests[0].body.provider, routing);
 });
 
@@ -135,7 +135,7 @@ test("preserves configured Vercel gateway routing", async (t) => {
   const model = runtime.getModels("vercel-ai-gateway")[0];
   assert.equal(model.api, "anthropic-messages");
   await run(model.id, { files: ["photo.png", "report.pdf"] });
-  assert.equal(requests[0].url, "https://ai-gateway.vercel.sh/v1/messages");
+  assert.equal(requests[0].url, "https://ai-gateway.vercel.sh/v1/messages?beta=true");
   assert.deepEqual(requests[0].body.providerOptions, { gateway: routing });
 });
 

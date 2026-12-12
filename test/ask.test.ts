@@ -226,6 +226,20 @@ test("honors model-scoped auth headers and fails closed on unresolved auth", asy
   assert.equal(failing.requests.length, 0);
 });
 
+test("sends ordered PDF and image blocks to an unregistered Messages endpoint without inventing usage", async (t) => {
+  const { run, requests } = await fixture(t, "openai-completions", false, "custom", { baseUrl: "https://gateway.test" });
+  const result = await run({ api: "anthropic-messages", files: ["report.pdf", "anim.gif"] });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "https://gateway.test/v1/messages?beta=true");
+  assert.equal(requests[0].body.model, "test-model");
+  assert.deepEqual(requests[0].body.messages[0].content, [
+    { type: "text", text: "inspect these" },
+    { type: "document", source: { type: "base64", media_type: "application/pdf", data: "bWVkaWE=" } },
+    { type: "image", source: { type: "base64", media_type: "image/gif", data: "bWVkaWE=" } },
+  ]);
+  assert.equal(result.usage, undefined);
+});
+
 test("does not send ambient Anthropic credentials to header-authenticated providers", async (t) => {
   setEnv(t, "ANTHROPIC_API_KEY", "sk-ant-ambient");
   setEnv(t, "ANTHROPIC_AUTH_TOKEN", "ambient-auth-token");

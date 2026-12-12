@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import Anthropic from "@anthropic-ai/sdk";
+import { anthropicMessagesApi, normalizeContext } from "@earendil-works/pi-ai/compat";
 import { truncateHead, withFileMutationQueue, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { FinishReason, GoogleGenAI, Modality, ResourceScope } from "@google/genai";
 import { calculateCost, type Api, type Model, type OpenAICompletionsCompat, type Usage } from "@earendil-works/pi-ai";
@@ -51,13 +51,12 @@ type Request = {
   env: Record<string, string | undefined>;
   files: MediaFile[];
   headers: Record<string, string | null>;
-  maxTokens?: number;
+  model?: Model<Api>;
   providerId: string;
   modelId: string;
   output?: string;
   prompt: string;
   routing: Record<string, unknown>;
-  samplingParams?: Record<string, unknown>;
   signal?: AbortSignal;
 };
 // Token counts as the provider reports them; cached input is not part of `input`.
@@ -100,60 +99,35 @@ function dataUri(file: MediaFile): string {
   return `data:${file.mimeType};base64,${file.data.toString("base64")}`;
 }
 
+// Use Pi's transport (including OAuth identity and streaming) even on custom Messages endpoints.
+// Only the wire content needs overriding: Pi's generic user message has no PDF block.
+const anthropic = anthropicMessagesApi();
+
 async function callAnthropic(request: Request): Promise<Answer> {
   if (request.output) throw new Error("Anthropic does not support image generation");
-  const content: Anthropic.Messages.ContentBlockParam[] = [{ type: "text", text: request.prompt }];
-  for (const file of request.files) {
-    content.push(file.kind === "document"
-      ? {
-        type: "document",
-        source: { type: "base64", media_type: "application/pdf", data: file.data.toString("base64") },
-      }
-      : {
-        type: "image",
-        source: {
-          type: "base64",
-          media_type: file.mimeType as "image/jpeg" | "image/png" | "image/gif" | "image/webp",
-          data: file.data.toString("base64"),
-        },
-      });
-  }
-  // Anthropic OAuth requires the Claude Code identity as well as bearer auth.
-  const oauth = request.apiKey?.includes("sk-ant-oat") ?? false;
-  const client = new Anthropic({
-    apiKey: oauth ? null : request.apiKey ?? "pi-auth",
-    authToken: oauth ? request.apiKey ?? null : null,
-    baseURL: request.baseUrl,
-    defaultHeaders: {
-      ...(oauth ? {
-        "anthropic-beta": "claude-code-20250219,oauth-2025-04-20",
-        // Anthropic rejects OAuth requests for newer models from older Claude Code versions; track Pi's pi-ai.
-        "user-agent": "claude-cli/2.1.322",
-        "x-app": "cli",
-      } : {}),
-      ...request.headers,
-    },
-    maxRetries: 0,
-  });
-  const response = await client.messages.stream({
-    model: request.modelId,
-    max_tokens: request.maxTokens ?? 16_384,
-    ...(oauth ? { system: "You are Claude Code, Anthropic's official CLI for Claude." } : {}),
-    messages: [{ role: "user", content }],
-    ...request.routing,
-  }, { signal: request.signal }).finalMessage();
-  const { usage } = response;
-  const status = response.stop_reason === "max_tokens"
-    ? "response truncated (max_tokens)"
-    : response.stop_reason === "refusal" ? "model refused the request" : undefined;
+  const { model, providerId, modelId, baseUrl, prompt, files, apiKey, headers, signal, routing } = request;
+  const content = [
+    { type: "text", text: prompt },
+    ...files.map(({ kind, mimeType, data }) => ({
+      type: kind,
+      source: { type: "base64", media_type: mimeType, data: data.toString("base64") },
+    })),
+  ];
+  const response = await anthropic.stream({
+    provider: providerId, id: modelId, name: modelId, baseUrl: baseUrl!, api: "anthropic-messages",
+    input: ["text", "image"], reasoning: false, contextWindow: 0, maxTokens: model?.maxTokens ?? 16_384,
+    cost: model?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  }, normalizeContext({ messages: [{ role: "user", content: prompt, timestamp: Date.now() }] }), {
+    apiKey, headers, signal, maxRetries: 0, cacheRetention: "none",
+    onPayload: (payload) => Object.assign({}, payload, routing, { messages: [{ role: "user", content }] }),
+  }).result();
+  signal?.throwIfAborted();
+  const refused = response.rawStopReason === "refusal";
+  if (!refused && response.stopReason === "error") throw new Error(response.errorMessage);
   return {
-    text: response.content
-      .filter((block) => block.type === "text")
-      .map((block) => block.text)
-      .join("\n")
-      .trim(),
-    status,
-    tokens: { input: usage.input_tokens, output: usage.output_tokens, cacheRead: usage.cache_read_input_tokens ?? 0, cacheWrite: usage.cache_creation_input_tokens ?? 0 },
+    text: response.content.filter((part) => part.type === "text").map((part) => part.text).join("\n").trim(),
+    status: refused ? "model refused the request" : response.stopReason === "length" ? "response truncated (max_tokens)" : undefined,
+    tokens: response.usage,
   };
 }
 
@@ -243,7 +217,7 @@ async function callOpenAI(request: Request): Promise<Answer | undefined> {
         content: content as OpenAI.Chat.Completions.ChatCompletionContentPart[],
       }],
       ...request.routing,
-      ...request.samplingParams,
+      ...request.model?.samplingParams,
     }, { signal: request.signal });
     const choice = response.choices[0];
     const status = choice?.message.refusal
@@ -281,7 +255,7 @@ async function callOpenAI(request: Request): Promise<Answer | undefined> {
     store: false,
     stream: true,
     ...request.routing,
-    ...request.samplingParams,
+    ...request.model?.samplingParams,
   }, { signal: request.signal });
   const output: OpenAI.Responses.ResponseOutputItem[] = [];
   let response: OpenAI.Responses.Response | undefined;
@@ -518,12 +492,11 @@ export default function (pi: ExtensionAPI): void {
         providerId,
         files,
         headers,
-        maxTokens: model?.maxTokens,
+        model,
         modelId,
         output,
         prompt: params.prompt,
         routing,
-        samplingParams: model?.samplingParams,
         signal,
       };
 
