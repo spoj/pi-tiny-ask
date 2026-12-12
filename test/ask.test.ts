@@ -227,7 +227,7 @@ test("honors model-scoped auth headers and fails closed on unresolved auth", asy
 });
 
 test("sends ordered PDF and image blocks to an unregistered Messages endpoint without inventing usage", async (t) => {
-  const { run, requests } = await fixture(t, "openai-completions", false, "custom", { baseUrl: "https://gateway.test" });
+  const { run, requests } = await fixture(t, "openai-completions", false);
   const result = await run({ api: "anthropic-messages", files: ["report.pdf", "anim.gif"] });
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, "https://gateway.test/v1/messages?beta=true");
@@ -251,6 +251,23 @@ test("does not send ambient Anthropic credentials to header-authenticated provid
   assert.notEqual(requests[0].headers.get("x-api-key"), "sk-ant-ambient");
   assert.notEqual(requests[0].headers.get("authorization"), "Bearer ambient-auth-token");
   assert.equal(requests[0].headers.get("authorization"), "Bearer real-token");
+});
+
+test("only sends Pi's configured headers to OpenAI-compatible and legacy image gateways", async (t) => {
+  setEnv(t, "OPENAI_ORG_ID", "ambient-org");
+  setEnv(t, "OPENAI_PROJECT_ID", "ambient-project");
+  setEnv(t, "OPENAI_CUSTOM_HEADERS", "X-Private: ambient\nX-Model: ambient\nAuthorization: Bearer ambient");
+  const { run, requests } = await fixture(t, "openai-completions", true, "openrouter");
+  await run({});
+  await run({ output: "out.png" });
+  assert.equal(requests.length, 2);
+  for (const { headers } of requests) {
+    assert.equal(headers.get("openai-organization"), null);
+    assert.equal(headers.get("openai-project"), null);
+    assert.equal(headers.get("x-private"), null);
+    assert.equal(headers.get("x-model"), "configured");
+    assert.equal(headers.get("authorization"), "Bearer test-key");
+  }
 });
 
 test("does not send ambient Google credentials to header-authenticated providers", async (t) => {
@@ -302,6 +319,20 @@ test("keeps non-Vertex Google serialization when ambient vertex flags are set", 
   const { run, requests } = await fixture(t, "google-generative-ai");
   await run({ files: ["photo.png"] });
   assert.match(requests[0].url, /^https:\/\/gateway\.test\/v1\/models\/test-model:generateContent/);
+});
+
+test("a late cancellation preserves the destination even when the gateway returns an image", async (t) => {
+  const controller = new AbortController();
+  const { run, cwd, requests } = await fixture(t, "openai-completions", false, "openrouter", {
+    respond: () => {
+      controller.abort();
+      return Response.json({ data: [{ b64_json: "aW1hZ2U=" }] });
+    },
+  });
+  await writeFile(path.join(cwd, "out.png"), "original");
+  await assert.rejects(run({ output: "out.png" }, controller.signal), /abort/i);
+  assert.equal(requests.length, 1);
+  assert.equal(await readFile(path.join(cwd, "out.png"), "utf8"), "original");
 });
 
 test("legacy OpenRouter images decode data URLs and reject errors even with partial data", async (t) => {

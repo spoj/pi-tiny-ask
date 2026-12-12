@@ -5,6 +5,7 @@
   "license": "MIT",
   "type": "module",
   "keywords": ["pi-package"],
+  "files": ["extensions", "src", "CHANGELOG.md"],
   "scripts": {
     "test": "node --test test/*.test.ts",
     "check": "tsc --noEmit && npm test"

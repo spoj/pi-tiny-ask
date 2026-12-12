@@ -1,16 +1,16 @@
 # pi-tiny-ask
 
-A tiny pi extension that adds an `ask` tool for sending local media to another configured model or generating an image.
-
-The main agent chooses the model; there are no extension settings. Tested with Pi 1.10.0.
-
-## Try it
+Give Pi an `ask` tool to inspect local files with another model or generate an image. Pi chooses the model and supplies its credentials. There are no extension settings.
 
 ```bash
-pi -e .
+pi install git:github.com/spoj/pi-tiny-ask
 ```
 
-Then ask pi to inspect an image, PDF, audio file, or video. The tool accepts standard `provider/model` IDs and paths relative to pi's working directory. For text responses, the optional `api` parameter overrides only the request serializer; it does not change the provider endpoint, authentication, or model ID. When omitted, the registered model API remains authoritative. An explicit `api` also permits models absent from the local catalog. The configured endpoint must accept the selected serializer.
+To try a checkout, run `npm ci` and `pi -e .`. Tested with Pi 1.10.0.
+
+## Inspect media
+
+Ask Pi to transcribe audio, read a PDF, or inspect an image or video. The tool sends one prompt and all files in a single request. Paths are relative to Pi's working directory. Files go inline, so keep them small.
 
 ```json
 {
@@ -21,19 +21,21 @@ Then ask pi to inspect an image, PDF, audio file, or video. The tool accepts sta
 }
 ```
 
-Each text call sends one prompt and all files in one request. Pi's Messages adapter handles Anthropic streaming, OAuth and client identification, including on custom Messages endpoints. It uses `/v1/messages?beta=true`. Anthropic and OpenAI Responses requests are streamed internally and returned as one complete answer: Anthropic so catalog token limits do not trigger the SDK's non-streaming limit, and OpenAI Responses because Sign in with ChatGPT accepts only streamed, unstored requests. Anthropic Messages accepts images and PDFs, OpenAI Responses accepts images and PDFs, OpenAI Chat Completions sends images, audio, and PDFs using their standard content blocks, and Google AI or Vertex sends images, PDFs, audio, and video inline. Video is not represented by the OpenAI Chat Completions serializer. Provider/model support still determines whether a request succeeds; this extension does not switch models or retry with another format. Audio is sent without transcoding; `.oga` is normalized to the `ogg` format name. Native OpenAI audio accepts WAV/MP3; other formats are passed through for compatible gateways that support them. Files are sent inline, so this extension is intended for small files.
+Normally omit `api`. Set it to override the request format or use a model missing from Pi's catalog. It doesn't change the provider, model ID, or credentials. The endpoint and model must support the format and inputs you choose.
 
-Requests use Pi's resolved credentials, headers, and configured endpoint; providers without an endpoint are rejected rather than falling back to an SDK default, except Google Vertex, which derives its own endpoint. Explicit header removals are preserved for Anthropic and OpenAI requests. Google rejects removals of SDK-generated headers rather than silently recreating them. Azure OpenAI, Codex, GitHub Copilot, and Cloudflare endpoint placeholders are not supported; use Pi directly for those providers. Extension-defined custom streaming implementations are not invoked. Truncated, filtered, or refused responses return any partial text plus an explicit `[ask: ...]` status note.
+| `api` | Inputs besides text |
+| --- | --- |
+| `anthropic-messages`, `openai-responses` | Images, PDFs |
+| `openai-completions` | Images, PDFs, audio |
+| `google-generative-ai`, `google-vertex` | Images, PDFs, audio, video |
 
-Configured model `compat.openRouterRouting` and `compat.vercelGatewayRouting` preferences are preserved in Anthropic and OpenAI text requests. OpenAI text requests also receive the model's `samplingParams`, which win over routing fields, as in Pi. Unsupported routing/serializer combinations fail before sending a request. When a provider has routing settings, unregistered models must be registered explicitly so `ask` does not guess their restrictions.
+Audio isn't transcoded. `.oga` is labeled `ogg`. OpenAI accepts WAV and MP3; other formats are for compatible gateways.
 
-Registered text models count toward Pi's session usage and cost at catalog prices. For native image generation, `ask` passes through Pi's usage, including image tokens and provider-reported cost when available. Unregistered models and direct image requests aren't counted.
+Anthropic and OpenAI Responses stream internally but return one answer. Partial answers include an `[ask: ...]` note for truncation, filtering or refusal. Above 50 KiB or 2,000 lines, Pi sees a preview and a temporary file path. Use `read` with `offset` and `limit` to inspect the rest before the OS cleans up the file.
 
-Text responses up to 50 KiB / 2,000 lines are returned directly. Larger responses return a head preview and the path to the complete response in a temporary file; use `read` with `offset` and `limit` to inspect sections. This limits model-context output, not generation. Provider truncation or refusal notices remain visible beside the preview. Response files remain available until normal operating-system temp cleanup.
+## Generate an image
 
-## Generate images
-
-Set `output` to the destination path. Omit `api` to use Pi's image registry, including OpenRouter, Radius, and extension-provided image models. `ask` saves the first image Pi returns. Use `files` for reference images if the model accepts them. Optional `aspectRatio` and `size` (e.g. `1K`, `2K`, `4K`) are passed to native image models only; supported values depend on the model.
+Set `output` to save the first image. Omit `api` to use Pi's image registry, including Radius, OpenRouter and extension-provided models. `files` supplies reference images. Only registered image models accept `aspectRatio` and `size`, and supported values vary by model.
 
 ```json
 {
@@ -46,18 +48,18 @@ Set `output` to the destination path. Omit `api` to use Pi's image registry, inc
 }
 ```
 
-Pi selects the endpoint by the registered image API, not the model name. For example, `openrouter/google/gemini-3-pro-image` uses `openrouter-chat-images` (`/chat/completions`), while `openrouter/bytedance-seed/seedream-4.5` uses `openrouter-images` (`/images`). A failed or text-only result doesn't overwrite the file or trigger another request.
+Pi selects the registered endpoint: `openrouter-chat-images` uses `/chat/completions`, while `openrouter-images` uses `/images`. Failed or text-only Pi results leave the file untouched. `ask` never retries with a different format or model.
 
-Direct generation still works without a Pi image entry:
+An explicit `api` bypasses the image registry. Direct generation also works without a catalog entry:
 
-- `google/gemini-3.1-flash-image` and `google-vertex/gemini-3.1-flash-image` accept reference images. Vertex supports an API key or ADC with project and location. If Google returns no image, the error includes its stop or block reason and any text it sent instead.
-- `openai/gpt-image-2` uses the Images API: generation without files, edits with reference images. An explicit `api` bypasses the image registry; both OpenAI serializers select this API even on custom gateways.
-- OpenRouter IDs missing from the image catalog use `/images`. To preserve older configurations, a matching chat registration for a `/images` model or a chat entry pointing to a different endpoint also keeps the direct `/images` request with its own headers. Direct requests don't accept `aspectRatio` or `size`.
+- **OpenAI:** `openai/gpt-image-2` uses the Images API. Both OpenAI formats generate without files and edit with reference images.
+- **Google:** `google/gemini-3.1-flash-image` and its `google-vertex` equivalent accept reference images. Vertex takes an API key or ADC with project and location.
+- **OpenRouter:** Unknown IDs use `/images`. A matching chat registration for a `/images` model or a chat entry pointing to a different endpoint keeps the direct `/images` request with its custom headers. Otherwise Pi uses the image entry's headers, not the chat entry's.
 
-Native requests use Pi's image-model credentials and headers, not headers scoped to a chat model with the same ID. OpenRouter chat images preserve the matching chat model's `compat.openRouterRouting`. Direct `/images` accepts `only`, `order`, `ignore`, `sort`, `allow_fallbacks`, and provider-specific `options`. If routing is configured but there is no matching chat entry, register one in `models.json` so `ask` can check the restrictions. Unsupported routing is rejected, not dropped. Text sampling parameters aren't sent to image endpoints.
+## Gateways and accounting
 
-## Install
-
-```bash
-pi install git:github.com/spoj/pi-tiny-ask
-```
+- Pi's Anthropic adapter handles OAuth and calls `/v1/messages?beta=true`. OpenAI Responses uses unstored streams for Sign in with ChatGPT. The Google and OpenAI SDKs load on demand.
+- Configure endpoints and headers in Pi. Only Vertex can derive a missing endpoint. OpenAI ignores ambient organization, project and custom headers. Anthropic and OpenAI honor explicit header removals; Google rejects removals it cannot honor.
+- Anthropic and OpenAI text requests preserve `compat.openRouterRouting` and `compat.vercelGatewayRouting`. OpenAI `samplingParams` take precedence. Image requests omit text sampling. OpenRouter chat images preserve chat routing; direct `/images` accepts `only`, `order`, `ignore`, `sort`, `allow_fallbacks` and `options`. Unsupported restrictions fail before sending. When routing is configured, register a matching chat entry in `models.json`.
+- Use Pi directly for Azure OpenAI, Codex, GitHub Copilot, Cloudflare endpoint placeholders and extension-defined chat transports.
+- Session totals include registered text models at catalog prices and Pi image usage with reported costs when available. Unregistered models and direct image requests aren't counted.
