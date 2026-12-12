@@ -48,7 +48,7 @@ async function fixture(
   };
 }
 
-for (const modelId of ["claude-sonnet-4-5", "claude-opus-4-6"]) {
+for (const modelId of ["claude-sonnet-4-6", "claude-opus-4-6"]) {
   test(`streams the catalog token limit for anthropic/${modelId}`, async (t) => {
     const { run, requests, modelRegistry } = await fixture(t, "anthropic");
     const model = modelRegistry.find("anthropic", modelId)!;
@@ -68,9 +68,9 @@ test("uses resolved Anthropic OAuth as bearer auth with the required identity", 
   const { run, requests, modelRegistry } = await fixture(t, "anthropic", {
     type: "oauth", access: token, refresh: "unused", expires: Date.now() + 3_600_000,
   });
-  await run("claude-sonnet-4-5", { files: ["photo.png"] });
+  await run("claude-sonnet-4-6", { files: ["photo.png"] });
   // ask copies the Claude Code version that pi-ai keeps private, so compare it with Pi's own request.
-  await modelRegistry.complete(modelRegistry.find("anthropic", "claude-sonnet-4-5")!, { messages: [{ role: "user", content: "hi", timestamp: 0 }] });
+  await modelRegistry.complete(modelRegistry.find("anthropic", "claude-sonnet-4-6")!, { messages: [{ role: "user", content: "hi", timestamp: 0 }] });
   assert.equal(requests[0].headers.get("user-agent"), requests[1].headers.get("user-agent"));
   assert.equal(requests[0].headers.get("authorization"), `Bearer ${token}`);
   assert.equal(requests[0].headers.get("x-api-key"), null);
