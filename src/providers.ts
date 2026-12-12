@@ -72,13 +72,18 @@ async function callAnthropic(request: Request): Promise<Answer> {
       source: { type: "base64", media_type: mimeType, data: data.toString("base64") },
     })),
   ];
+  // Pi requires a recognized auth field. Gateways can use their own header instead;
+  // satisfy the adapter locally without sending a placeholder credential.
+  const headerOnly = !apiKey && providerId !== "anthropic";
   const response = await anthropic.stream({
     // The Messages SDK appends /v1 itself. A shared gateway may already include it.
     provider: providerId, id: modelId, name: modelId, baseUrl: baseUrl!.replace(/\/v1\/?$/, ""), api: "anthropic-messages",
     input: ["text", "image"], reasoning: false, contextWindow: 0, maxTokens: model?.maxTokens ?? 16_384,
     cost: model?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   }, normalizeContext({ messages: [{ role: "user", content: prompt, timestamp: Date.now() }] }), {
-    apiKey, headers, signal, maxRetries: 0, cacheRetention: "none",
+    apiKey: headerOnly ? "pi-auth" : apiKey,
+    headers: headerOnly ? { "x-api-key": null, authorization: null, ...headers } : headers,
+    env: request.env, signal, maxRetries: 0, cacheRetention: "none",
     onPayload: (payload) => Object.assign({}, payload, routing, { messages: [{ role: "user", content }] }),
   }).result();
   signal?.throwIfAborted();

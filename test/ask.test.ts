@@ -253,6 +253,16 @@ test("does not send ambient Anthropic credentials to header-authenticated provid
   assert.equal(requests[0].headers.get("authorization"), "Bearer real-token");
 });
 
+test("allows Messages gateways that authenticate with a custom header alone", async (t) => {
+  const { run, requests } = await fixture(t, "anthropic-messages", true, "custom", {
+    auth: { headers: { "x-proxy-key": "proxy-key" } },
+  });
+  await run({});
+  assert.equal(requests[0].headers.get("x-proxy-key"), "proxy-key");
+  assert.equal(requests[0].headers.get("authorization"), null);
+  assert.equal(requests[0].headers.get("x-api-key"), null);
+});
+
 test("only sends Pi's configured headers to OpenAI-compatible and legacy image gateways", async (t) => {
   setEnv(t, "OPENAI_ORG_ID", "ambient-org");
   setEnv(t, "OPENAI_PROJECT_ID", "ambient-project");
