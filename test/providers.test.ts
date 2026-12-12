@@ -36,7 +36,10 @@ async function fixture(
     requests.push({ url: request.url, headers: request.headers, body });
     if (request.url.endsWith("/responses")) return responsesStream();
     return body.stream ? anthropicResponse({ text: "ok" }) : Response.json({
-      choices: [{ message: { content: "ok" }, finish_reason: "stop" }],
+      choices: [{ message: {
+        content: "ok",
+        ...(body.modalities ? { images: [{ image_url: { url: "data:image/png;base64,aW1hZ2U=" } }] } : {}),
+      }, finish_reason: "stop" }],
       data: [{ b64_json: Buffer.from("image").toString("base64") }],
     });
   });
@@ -44,7 +47,7 @@ async function fixture(
     runtime, modelRegistry, requests,
     run: (modelId: string, params: Record<string, unknown> = {}) => tool.execute("test", {
       model: `${providerId}/${modelId}`, prompt: "inspect these", ...params,
-    }, undefined, undefined, { cwd, modelRegistry } as ExtensionToolContext),
+    }, undefined, undefined, { cwd, modelRegistry, sessionManager: { getSessionId: () => "test" } } as ExtensionToolContext),
   };
 }
 
@@ -136,15 +139,60 @@ test("preserves configured Vercel gateway routing", async (t) => {
   assert.deepEqual(requests[0].body.providerOptions, { gateway: routing });
 });
 
+test("uses Pi's OpenRouter chat image API for a dual-purpose model, unless api overrides it", async (t) => {
+  const id = "google/gemini-3-pro-image";
+  const { run, requests } = await fixture(t, "openrouter", undefined, {
+    baseUrl: "https://gateway.test/v1", headers: { "x-gateway": "configured" },
+    modelOverrides: { [id]: { samplingParams: { temperature: 0.2 } } },
+  });
+  const result = await run(id, { output: "out.png", files: ["photo.png"], aspectRatio: "4:3", size: "1K" });
+  assert.deepEqual(result.content, [{ type: "text", text: "Image saved to out.png" }]);
+  assert.equal(requests[0].url, "https://gateway.test/v1/chat/completions");
+  assert.equal(requests[0].headers.get("x-gateway"), "configured");
+  assert.deepEqual(requests[0].body, {
+    model: id, stream: false, modalities: ["image", "text"], image_config: { aspect_ratio: "4:3", image_size: "1K" },
+    messages: [{ role: "user", content: [
+      { type: "text", text: "inspect these" },
+      { type: "image_url", image_url: { url: "data:image/png;base64,aW1hZ2U=" } },
+    ] }],
+  });
+  await run(id, { api: "openai-responses", output: "override.png" });
+  assert.equal(requests[1].url, "https://gateway.test/v1/images/generations");
+  await run(id);
+  assert.equal(requests[2].body.modalities, undefined);
+  assert.equal(requests[2].body.temperature, 0.2);
+});
+
+test("keeps gateway restrictions on OpenRouter chat images and refuses to guess for image-only IDs", async (t) => {
+  const routing = { only: ["google-ai-studio"], data_collection: "deny", zdr: true };
+  const { run, requests } = await fixture(t, "openrouter", undefined, { compat: { openRouterRouting: routing } });
+  await run("google/gemini-3-pro-image", { output: "out.png" });
+  assert.deepEqual(requests[0].body.provider, routing);
+  await assert.rejects(run("bytedance-seed/seedream-4.5", { output: "out.png" }), /Register .* to resolve its gateway routing/);
+  assert.equal(requests.length, 1);
+});
+
+test("does not redirect a custom OpenRouter image endpoint to a same-ID catalog model", async (t) => {
+  const id = "google/gemini-3-pro-image";
+  const { run, requests } = await fixture(t, "openrouter", undefined, {
+    models: [{ id, baseUrl: "https://images.test/v1", headers: { "x-custom": "private" } }],
+  });
+  await run(id, { output: "out.png" });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "https://images.test/v1/images");
+  assert.equal(requests[0].headers.get("x-custom"), "private");
+});
+
 test("preserves OpenRouter image routing without forwarding text sampling parameters", async (t) => {
   const routing = { only: ["bytedance"], allow_fallbacks: false, options: { bytedance: { seed: 123 } } };
   const { run, requests } = await fixture(t, "openrouter", undefined, {
     api: "openai-completions",
     compat: { openRouterRouting: routing },
-    models: [{ id: "bytedance-seed/seedream-4.5", samplingParams: { temperature: 0.25 } }],
+    models: [{ id: "bytedance-seed/seedream-4.5", headers: { "x-image": "configured" }, samplingParams: { temperature: 0.25 } }],
   });
   await run("bytedance-seed/seedream-4.5", { output: "image.png" });
   assert.equal(requests[0].url, "https://openrouter.ai/api/v1/images");
+  assert.equal(requests[0].headers.get("x-image"), "configured");
   assert.deepEqual(requests[0].body.provider, routing);
   assert.equal(requests[0].body.temperature, undefined);
 });

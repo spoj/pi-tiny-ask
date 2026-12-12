@@ -290,6 +290,18 @@ test("keeps non-Vertex Google serialization when ambient vertex flags are set", 
   assert.match(requests[0].url, /^https:\/\/gateway\.test\/v1\/models\/test-model:generateContent/);
 });
 
+test("legacy OpenRouter images decode data URLs and reject errors even with partial data", async (t) => {
+  const data = [{ b64_json: "data:image/png;base64,aW1hZ2U=" }];
+  const { run, cwd, requests } = await fixture(t, "openai-completions", false, "openrouter", {
+    respond: () => Response.json(requests.length === 1 ? { data } : { data, error: { message: "generation failed" } }),
+  });
+  await run({ output: "out.png" });
+  assert.equal(await readFile(path.join(cwd, "out.png"), "utf8"), "image");
+  await assert.rejects(run({ output: "partial.png" }), /generation failed/);
+  await assert.rejects(readFile(path.join(cwd, "partial.png")), { code: "ENOENT" });
+  assert.equal(requests.length, 2);
+});
+
 test("preserves a resolved authorization header for OpenRouter image requests", async (t) => {
   const { run, requests, cwd } = await fixture(t, "openai-completions", false, "openrouter", {
     auth: { headers: { authorization: "Bearer oauth-style" } },

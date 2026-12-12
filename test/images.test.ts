@@ -17,16 +17,91 @@ async function fixture(t: TestContext, providerId: string, modelId: string) {
   });
   let tool!: ToolDefinition;
   register({ registerTool(definition: ToolDefinition) { tool = definition; } } as ExtensionAPI);
-  const ctx = { cwd, modelRegistry: new ModelRegistry(runtime) } as ExtensionToolContext;
+  const modelRegistry = new ModelRegistry(runtime);
+  const ctx = { cwd, modelRegistry, sessionManager: { getSessionId: () => "session-123" } } as ExtensionToolContext;
   return {
-    cwd,
-    run: (params: Record<string, unknown>) => tool.execute("test", {
+    cwd, modelRegistry,
+    run: (params: Record<string, unknown>, signal?: AbortSignal) => tool.execute("test", {
       model: `${providerId}/${modelId}`,
       prompt: "paint a tiny robot",
       ...params,
-    }, undefined, undefined, ctx),
+    }, signal, undefined, ctx),
   };
 }
+
+test("Pi uses OpenRouter /images for image-only models and keeps the billed cost", async (t) => {
+  const { cwd, run } = await fixture(t, "openrouter", "bytedance-seed/seedream-4.5");
+  await writeFile(path.join(cwd, "ref.png"), "ref");
+  const requests: Request[] = [];
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    requests.push(new Request(input, init));
+    return Response.json({
+      data: [{ b64_json: "cGFpbnQ=", media_type: "image/png" }],
+      usage: { prompt_tokens: 7, completion_tokens: 12, completion_tokens_details: { image_tokens: 10 }, cost: 0.04 },
+    });
+  });
+
+  const result = await run({ files: ["@ref.png"], output: "generated/out.png", aspectRatio: "16:9", size: "2K" });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "https://openrouter.ai/api/v1/images");
+  assert.equal(requests[0].headers.get("authorization"), "Bearer test-key");
+  assert.deepEqual(await requests[0].json(), {
+    model: "bytedance-seed/seedream-4.5", prompt: "paint a tiny robot", response_format: "b64_json",
+    aspect_ratio: "16:9", resolution: "2K",
+    input_references: [{ type: "image_url", image_url: { url: "data:image/png;base64,cmVm" } }],
+  });
+  assert.equal(await readFile(path.join(cwd, "generated/out.png"), "utf8"), "paint");
+  assert.deepEqual(result.content, [{ type: "text", text: "Image saved to generated/out.png" }]);
+  assert.equal(result.usage?.totalTokens, 19);
+  assert.equal(result.usage?.imageOutput, 10);
+  assert.equal(result.usage?.cost.total, 0.04);
+  assert.equal(result.usage?.cost.totalFromProvider, true);
+});
+
+test("Pi image requests pass the session and signal and never save failed or text-only results", async (t) => {
+  const { cwd, run, modelRegistry } = await fixture(t, "radius", "gemini-3-pro-image");
+  const controller = new AbortController();
+  const output = "out.png";
+  await writeFile(path.join(cwd, output), "original");
+  t.mock.method(globalThis, "fetch", async () => assert.fail("unexpected fallback request"));
+  let calls = 0;
+  const generate: ModelRegistry["generateImages"] = async (model, context, options) => {
+    assert.equal(model.api, "pi-image");
+    assert.deepEqual(context.input, [{ type: "text", text: "paint a tiny robot" }]);
+    assert.equal(options?.sessionId, "session-123");
+    assert.equal(options?.signal, controller.signal);
+    assert.equal(options?.maxRetries, 0);
+    const info = { provider: model.provider, api: model.api, model: model.id, timestamp: 0 };
+    return ++calls === 1 ? {
+      ...info, stopReason: "error", errorMessage: "service unavailable",
+      output: [{ type: "image", mimeType: "image/png", data: "cGFydGlhbA==" }],
+      usage: { input: 3, output: 0, totalTokens: 3, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    } : {
+      ...info, stopReason: "stop", output: [{ type: "text", text: "I couldn't draw that." }],
+    };
+  };
+  t.mock.method(modelRegistry, "generateImages", generate);
+  const failed = await run({ output }, controller.signal);
+  assert.equal(failed.isError, true);
+  assert.equal(failed.usage?.totalTokens, 3);
+  assert.deepEqual(failed.content, [{ type: "text", text: "Image generation error: service unavailable" }]);
+  const empty = await run({ output }, controller.signal);
+  assert.equal(empty.isError, true);
+  assert.deepEqual(empty.content, [{ type: "text", text: "Image provider returned no image: I couldn't draw that." }]);
+  controller.abort();
+  await assert.rejects(run({ output }, controller.signal), /abort/i);
+  assert.equal(calls, 2);
+  assert.equal(await readFile(path.join(cwd, output), "utf8"), "original");
+});
+
+test("rejects unsupported image inputs and options before a request", async (t) => {
+  const { run } = await fixture(t, "openrouter", "recraft/recraft-v2");
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("unexpected request"));
+  await assert.rejects(run({ files: ["missing.png"], output: "out.png" }), /does not support reference images/);
+  await assert.rejects(run({ model: "openrouter/google/gemini-2.5-flash-image", files: ["missing.pdf"], output: "out.png" }), /does not support document/);
+  await assert.rejects(run({ output: "out.png", api: "openai-completions", size: "1K" }), /require output and a registered/);
+  assert.equal(fetch.mock.callCount(), 0);
+});
 
 test("Google image generation saves inline output", async (t) => {
   const image = Buffer.from("google-image");
