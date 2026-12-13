@@ -3,7 +3,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { ModelRegistry, ModelRuntime, type ExtensionAPI, type ExtensionToolContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { setImmediate } from "node:timers/promises";
+import { ModelRegistry, ModelRuntime, withFileMutationQueue, type ExtensionAPI, type ExtensionToolContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { InMemoryCredentialStore, InMemoryModelsStore } from "@earendil-works/pi-ai";
 import register from "../extensions/ask.ts";
 
@@ -92,6 +93,29 @@ test("Pi image requests pass the session and signal and never save failed or tex
   await assert.rejects(run({ output }, controller.signal), /abort/i);
   assert.equal(calls, 2);
   assert.equal(await readFile(path.join(cwd, output), "utf8"), "original");
+});
+
+test("cancelling a queued image save preserves the existing file", async (t) => {
+  const { cwd, run, modelRegistry } = await fixture(t, "radius", "gemini-3-pro-image");
+  const controller = new AbortController();
+  const output = path.join(cwd, "out.png");
+  await writeFile(output, "original");
+  const generate: ModelRegistry["generateImages"] = async (model) => ({
+    provider: model.provider, api: model.api, model: model.id, timestamp: 0,
+    stopReason: "stop", output: [{ type: "image", mimeType: "image/png", data: "cGFpbnQ=" }],
+  });
+  const generation = t.mock.method(modelRegistry, "generateImages", generate);
+
+  let pending!: ReturnType<typeof run>;
+  await withFileMutationQueue(output, async () => {
+    pending = run({ output }, controller.signal);
+    // Let the in-memory generation finish while we hold the destination's queue.
+    await setImmediate();
+    assert.equal(generation.mock.callCount(), 1);
+    controller.abort();
+  });
+  await assert.rejects(pending, /abort/i);
+  assert.equal(await readFile(output, "utf8"), "original");
 });
 
 test("rejects unsupported image inputs and options before a request", async (t) => {

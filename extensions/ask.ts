@@ -51,11 +51,15 @@ async function readMedia(cwd: string, paths: string[], api: string, allowed: rea
   }));
 }
 
-async function saveImage(output: string, image: string): Promise<void> {
+async function saveImage(output: string, image: string, signal?: AbortSignal): Promise<void> {
   const data = Buffer.from(image, "base64");
   if (data.length === 0) throw new Error("Image provider returned an empty image");
-  await mkdir(path.dirname(output), { recursive: true });
-  await withFileMutationQueue(output, () => writeFile(output, data));
+  await withFileMutationQueue(output, async () => {
+    signal?.throwIfAborted();
+    await mkdir(path.dirname(output), { recursive: true });
+    signal?.throwIfAborted();
+    await writeFile(output, data);
+  });
 }
 
 function serializer(api: string | undefined, provider: Provider): Serializer {
@@ -198,7 +202,7 @@ export default function (pi: ExtensionAPI): void {
       const { usage } = answer;
       if ("error" in answer) return { content: [{ type: "text", text: answer.error }], details, usage, isError: true };
       if ("image" in answer) {
-        await saveImage(path.resolve(ctx.cwd, params.output!), answer.image);
+        await saveImage(path.resolve(ctx.cwd, params.output!), answer.image, signal);
         return { content: [{ type: "text", text: `Image saved to ${params.output}` }], details, usage };
       }
       const { text, fullOutputPath } = await preview(answer.text, answer.status);
