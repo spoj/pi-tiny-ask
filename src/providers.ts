@@ -192,26 +192,26 @@ async function responses(client: OpenAI, request: Request): Promise<Answer> {
   for await (const event of stream) {
     if (event.type === "error") throw new Error(event.message);
     if (event.type === "response.output_item.done") output.push(event.item);
-    if (event.type === "response.completed" || event.type === "response.incomplete" || event.type === "response.failed") {
+    if ("response" in event && ["response.completed", "response.incomplete", "response.failed", "response.cancelled"].includes(event.type)) {
       response = event.response;
     }
   }
   if (!response) throw new Error("Responses stream ended without a response");
-  const parts = output.filter((item) => item.type === "message").flatMap((item) => item.content);
+  const usage = response.usage && price(request.model, response.usage.input_tokens, response.usage.output_tokens, response.usage.input_tokens_details?.cached_tokens);
+  // A failed stream may already have sent partial text. Never resolve it as a usable answer.
+  if (response.status === "failed" || response.status === "cancelled") {
+    const message = response.error?.message;
+    return { error: `response ${response.status}${message ? ": " + message : ""}`, usage };
+  }
+  const parts = (output.length ? output : response.output ?? []).filter((item) => item.type === "message").flatMap((item) => item.content);
   const refusal = parts.find((part) => part.type === "refusal");
   const status = refusal
     ? "model refused the request"
     : response.status === "incomplete"
       ? `response incomplete (${response.incomplete_details?.reason ?? "unknown"})`
-      : response.status === "failed"
-        ? (response.error?.message ? `response failed: ${response.error.message}` : "response failed")
-        : response.status === "cancelled" ? "response cancelled" : undefined;
+      : undefined;
   const text = parts.flatMap((part) => (part.type === "output_text" ? [part.text] : [])).join("");
-  const { usage } = response;
-  return {
-    text: text || refusal?.refusal || "", status,
-    usage: usage && price(request.model, usage.input_tokens, usage.output_tokens, usage.input_tokens_details?.cached_tokens),
-  };
+  return { text: text || refusal?.refusal || "", status, usage };
 }
 
 async function callGoogle(request: Request): Promise<Answer> {

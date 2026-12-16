@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.5.1]
+
+- Treat failed and cancelled Responses streams as tool errors. Keep usage and read final-only gateway output.
+- Cancel media reads promptly. Stage image writes before replacing a destination so a failed or cancelled write cannot truncate it.
+
 ## [0.5.0]
 
 - **Codemode change:** `tools.ask()` now returns an object. Read `text` for the answer, `status` for provider notices, `fullOutputPath` for spilled text and `output` for saved images. Direct tool calls still show the same text.

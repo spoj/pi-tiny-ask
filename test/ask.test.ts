@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -332,6 +332,38 @@ test("keeps non-Vertex Google serialization when ambient vertex flags are set", 
   assert.match(requests[0].url, /^https:\/\/gateway\.test\/v1\/models\/test-model:generateContent/);
 });
 
+test("cancelling during auth skips media reads and provider calls", async (t) => {
+  const { run, requests } = await fixture(t);
+  const controller = new AbortController();
+  const result = run({ files: ["missing.png"] }, controller.signal);
+  controller.abort();
+  await assert.rejects(result, /abort/i);
+  assert.equal(requests.length, 0);
+});
+
+test("image replacement preserves symlinks and private file permissions", { skip: process.platform === "win32" }, async (t) => {
+  const { cwd, run } = await fixture(t);
+  const file = path.join(cwd, "existing.png");
+  const link = path.join(cwd, "link.png");
+  await writeFile(file, "old", { mode: 0o640 });
+  const mode = (await stat(file)).mode;
+  await symlink(file, link);
+  await run({ output: link });
+  assert.equal((await lstat(link)).isSymbolicLink(), true);
+  assert.equal(await readFile(file, "utf8"), "image");
+  assert.equal((await stat(file)).mode, mode);
+});
+
+test("image replacement does not overwrite a directory or leave temporary files", async (t) => {
+  const { cwd, run } = await fixture(t);
+  const dest = await mkdtemp(path.join(cwd, "existing-"));
+  await writeFile(path.join(dest, "keep"), "original");
+  const before = await readdir(cwd);
+  await assert.rejects(run({ output: dest }), /not a regular file/);
+  assert.deepEqual(await readdir(cwd), before);
+  assert.equal(await readFile(path.join(dest, "keep"), "utf8"), "original");
+});
+
 test("a late cancellation preserves the destination even when the gateway returns an image", async (t) => {
   const controller = new AbortController();
   const { run, cwd, requests } = await fixture(t, "openai-completions", false, "openrouter", {
@@ -556,6 +588,32 @@ test("reports explicit model refusals", async (t) => {
   const anthropicResult = await anthropic.run({ files: ["photo.png"] });
   assert.equal(textOf(anthropicResult), "[ask: model refused the request]");
 });
+
+test("uses the final Responses output if a gateway omits individual item events", async (t) => {
+  const { run } = await fixture(t, "openai-responses", true, "custom", {
+    respond: () => {
+      const response = { status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "final" }] }] };
+      return new Response(`data: ${JSON.stringify({ type: "response.completed", response })}\n\n`, {
+        headers: { "content-type": "text/event-stream" },
+      });
+    },
+  });
+  assert.deepEqual((await run({})).structuredContent, { text: "final" });
+});
+
+for (const status of ["failed", "cancelled"]) {
+  test(`a ${status} Responses stream rejects partial output but retains usage`, async (t) => {
+    const { run } = await fixture(t, "openai-responses", true, "custom", {
+      respond: () => responsesStream({ status, error: { message: "stream stopped" },
+        usage: { input_tokens: 3, output_tokens: 2 } }),
+    });
+    const result = await run({});
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent, undefined);
+    assert.equal(textOf(result), `response ${status}: stream stopped`);
+    assert.equal(result.usage?.totalTokens, 5);
+  });
+}
 
 test("reports Responses stream errors", async (t) => {
   const { run } = await fixture(t, "openai-responses", true, "custom", {

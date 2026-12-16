@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Api, ImageApi, ImageModel, Model, OpenAICompletionsCompat, Provider } from "@earendil-works/pi-ai";
@@ -45,8 +45,10 @@ const MEDIA: Record<string, [string, MediaFile["kind"]]> = {
   ".mov": ["video/quicktime", "video"],
 };
 
-async function readMedia(cwd: string, paths: string[], api: string, allowed: readonly MediaFile["kind"][]): Promise<MediaFile[]> {
-  return Promise.all(paths.map(async (file): Promise<MediaFile> => {
+async function readMedia(cwd: string, paths: string[], api: string, allowed: readonly MediaFile["kind"][], signal?: AbortSignal): Promise<MediaFile[]> {
+  signal?.throwIfAborted();
+  // Validate the entire batch before starting any potentially large reads.
+  const inputs = paths.map((file) => {
     const filePath = path.resolve(cwd, file.replace(/^@/, ""));
     const media = MEDIA[path.extname(filePath).toLowerCase()];
     if (!media) throw new Error(`Unsupported file: ${file}`);
@@ -55,8 +57,9 @@ async function readMedia(cwd: string, paths: string[], api: string, allowed: rea
     if (!allowed.includes(kind)) {
       throw new Error(`ask ${api} serializer does not support ${kind} input: ${name}`);
     }
-    return { name, mimeType, kind, data: await readFile(filePath) };
-  }));
+    return { filePath, name, mimeType, kind };
+  });
+  return Promise.all(inputs.map(async ({ filePath, ...media }) => ({ ...media, data: await readFile(filePath, { signal }) })));
 }
 
 async function saveImage(output: string, image: string, signal?: AbortSignal): Promise<void> {
@@ -64,9 +67,24 @@ async function saveImage(output: string, image: string, signal?: AbortSignal): P
   if (data.length === 0) throw new Error("Image provider returned an empty image");
   await withFileMutationQueue(output, async () => {
     signal?.throwIfAborted();
-    await mkdir(path.dirname(output), { recursive: true });
-    signal?.throwIfAborted();
-    await writeFile(output, data);
+    // Stage on the same filesystem, following an existing symlink just as writeFile would.
+    const existing = await lstat(output).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    const target = existing?.isSymbolicLink() ? await realpath(output) : output;
+    const info = target === output ? existing : await stat(target);
+    if (info && !info.isFile()) throw new Error("Image destination is not a regular file");
+    const parent = path.dirname(target);
+    await mkdir(parent, { recursive: true });
+    const stage = await mkdtemp(path.join(parent, ".pi-ask-"));
+    try {
+      const file = path.join(stage, "image");
+      await writeFile(file, data, { signal, mode: info ? info.mode & 0o777 : 0o600 });
+      signal?.throwIfAborted();
+      await rename(file, target);
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+    }
   });
 }
 
@@ -118,7 +136,7 @@ async function generateImage(
   ctx: ExtensionContext, image: ImageModel<ImageApi>, params: Params, routing: Record<string, unknown>, signal?: AbortSignal,
 ): Promise<Answer> {
   if (params.files?.length && !image.input.includes("image")) throw new Error(`${params.model} does not support reference images`);
-  const files = await readMedia(ctx.cwd, params.files ?? [], image.api, ["image"]);
+  const files = await readMedia(ctx.cwd, params.files ?? [], image.api, ["image"], signal);
   signal?.throwIfAborted();
   const result = await ctx.modelRegistry.generateImages(image, {
     input: [
@@ -171,7 +189,7 @@ async function ask(ctx: ExtensionContext, params: Params, signal?: AbortSignal):
   const headers: Record<string, string | null> = {};
   for (const [name, value] of Object.entries({ ...provider.headers, ...auth.headers })) headers[name.toLowerCase()] = value;
   const allowed = api === "openrouter-images" || generate ? ["image"] as const : MEDIA_KINDS[api];
-  const files = await readMedia(ctx.cwd, params.files ?? [], api, allowed);
+  const files = await readMedia(ctx.cwd, params.files ?? [], api, allowed, signal);
   signal?.throwIfAborted();
   return callProvider({
     providerId, modelId, model, api, routing, apiKey: auth.apiKey, baseUrl, headers,
