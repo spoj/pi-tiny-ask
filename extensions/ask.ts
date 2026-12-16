@@ -18,6 +18,14 @@ const parameters = Type.Object({
 });
 type Params = Static<typeof parameters>;
 
+// Keep display annotations out of the answer a script parses. Images are returned by path.
+const outputSchema = Type.Object({
+  text: Type.String({ description: "Answer or bounded preview; empty for a saved image" }),
+  status: Type.Optional(Type.String({ description: "Provider truncation, filtering or refusal" })),
+  fullOutputPath: Type.Optional(Type.String({ description: "Full text when the preview was clipped" })),
+  output: Type.Optional(Type.String({ description: "Saved image path" })),
+});
+
 const MEDIA: Record<string, [string, MediaFile["kind"]]> = {
   ".png": ["image/png", "image"],
   ".jpg": ["image/jpeg", "image"],
@@ -181,7 +189,10 @@ async function preview(text: string, status?: string) {
     text = `${head.content}\n\n[ask: response preview truncated. Full response: ${fullOutputPath}]`;
   }
   if (status) text = [text, `[ask: ${status}]`].filter(Boolean).join("\n\n");
-  return { text, fullOutputPath };
+  const structuredContent: Static<typeof outputSchema> = { text: head.content };
+  if (status) structuredContent.status = status;
+  if (fullOutputPath) structuredContent.fullOutputPath = fullOutputPath;
+  return { text, structuredContent };
 }
 
 export default function (pi: ExtensionAPI): void {
@@ -191,9 +202,10 @@ export default function (pi: ExtensionAPI): void {
     description: "Send one prompt and local media files to a configured Anthropic, OpenAI-compatible, Google, or Google Vertex model. Text above 50 KiB or 2,000 lines is previewed with a file path. Set output to generate an image.",
     promptSnippet: "Inspect local media or generate an image with a configured model",
     promptGuidelines: [
-      "Use ask when a task needs image, audio, video, or PDF understanding that would benefit from another model.",
+      "Use ask for media understanding by another model or to save an image to a specific path. For inline image generation in codemode, use models.generateImages() and image().",
     ],
     parameters,
+    outputSchema,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
       const answer = await ask(ctx, params, signal);
@@ -203,10 +215,14 @@ export default function (pi: ExtensionAPI): void {
       if ("error" in answer) return { content: [{ type: "text", text: answer.error }], details, usage, isError: true };
       if ("image" in answer) {
         await saveImage(path.resolve(ctx.cwd, params.output!), answer.image, signal);
-        return { content: [{ type: "text", text: `Image saved to ${params.output}` }], details, usage };
+        return {
+          content: [{ type: "text", text: `Image saved to ${params.output}` }],
+          structuredContent: { text: "", output: params.output! }, details, usage,
+        };
       }
-      const { text, fullOutputPath } = await preview(answer.text, answer.status);
-      return { content: [{ type: "text", text }], details: { ...details, status: answer.status, fullOutputPath }, usage };
+      const { text, structuredContent } = await preview(answer.text, answer.status);
+      const { status, fullOutputPath } = structuredContent;
+      return { content: [{ type: "text", text }], structuredContent, details: { ...details, status, fullOutputPath }, usage };
     },
   });
 }

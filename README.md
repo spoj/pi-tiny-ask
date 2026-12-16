@@ -33,6 +33,17 @@ Audio isn't transcoded. `.oga` is labeled `ogg`. OpenAI accepts WAV and MP3; oth
 
 Anthropic and OpenAI Responses stream internally but return one answer. Partial answers include an `[ask: ...]` note for truncation, filtering or refusal. Above 50 KiB or 2,000 lines, Pi sees a preview and a temporary file path. Use `read` with `offset` and `limit` to inspect the rest before the OS cleans up the file.
 
+## Codemode
+
+From 0.5, `await tools.ask(...)` returns an object, not the displayed string. Use `text` for the answer without UI notes, `status` for a provider cutoff or refusal, and `fullOutputPath` for the complete response when the answer exceeds the preview limit. Tool errors reject. Direct calls still show the same text.
+
+```js
+const result = await tools.ask({ model, prompt, files });
+return result.status || result.fullOutputPath ? result : result.text;
+```
+
+For an image saved to a named file, `result.output` is its path and `result.text` is empty. For an inline preview without a fixed destination, use codemode's `models.generateImages()` and `image()` directly.
+
 ## Generate an image
 
 Set `output` to save the first image. Omit `api` to use Pi's image registry, including Radius, OpenRouter and extension-provided models. `files` supplies reference images. Only registered image models accept `aspectRatio` and `size`, and supported values vary by model.

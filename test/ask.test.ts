@@ -106,6 +106,7 @@ test("uses the registered API and serializes chat image, audio, and PDF inputs",
   const { run, requests, tool } = await fixture(t);
   assert.ok(Reflect.get(tool.parameters, "properties").api.enum.includes("openai-completions"));
   assert.deepEqual(Reflect.get(tool.parameters, "required"), ["model", "prompt"]);
+  assert.deepEqual(Reflect.get(tool.outputSchema!, "required"), ["text"]);
   await run({ files: ["photo.png", "voice.oga", "report.pdf"] });
   assert.equal(requests[0].url, "https://gateway.test/v1/chat/completions");
   assert.equal(requests[0].headers.get("authorization"), "Bearer test-key");
@@ -464,6 +465,7 @@ for (const [name, answer] of [
     assert.equal(await readFile(fullOutputPath, "utf8"), answer);
     const preview = textOf(result).split("\n\n[ask: response preview truncated.")[0];
     assert.ok(answer.startsWith(preview));
+    assert.deepEqual(result.structuredContent, { text: preview, status: "response truncated (length)", fullOutputPath });
     assert.ok(Buffer.byteLength(preview) <= 50 * 1024);
     assert.ok(preview.split("\n").length <= 2000);
     assert.match(textOf(result), /Full response: /);
@@ -485,6 +487,7 @@ for (const [name, answer] of [
     });
     const result = await run({});
     assert.equal(textOf(result), answer);
+    assert.deepEqual(result.structuredContent, { text: answer });
     assert.equal((result.details as { fullOutputPath?: string }).fullOutputPath, undefined);
   });
 }
@@ -497,6 +500,7 @@ test("reports truncated and refused provider responses with an explicit status",
   assert.match(textOf(chatResult), /partial/);
   assert.match(textOf(chatResult), /\[ask: response truncated \(length\)\]/);
   assert.equal((chatResult.details as { status?: string }).status, "response truncated (length)");
+  assert.deepEqual(chatResult.structuredContent, { text: "partial", status: "response truncated (length)" });
 
   const responses = await fixture(t, "openai-responses", true, "custom", {
     respond: () => responsesStream({

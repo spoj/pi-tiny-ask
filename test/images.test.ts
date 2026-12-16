@@ -53,6 +53,7 @@ test("Pi uses OpenRouter /images for image-only models and keeps the billed cost
   });
   assert.equal(await readFile(path.join(cwd, "generated/out.png"), "utf8"), "paint");
   assert.deepEqual(result.content, [{ type: "text", text: "Image saved to generated/out.png" }]);
+  assert.deepEqual(result.structuredContent, { text: "", output: "generated/out.png" });
   assert.equal(result.usage?.totalTokens, 19);
   assert.equal(result.usage?.imageOutput, 10);
   assert.equal(result.usage?.cost.total, 0.04);
@@ -84,6 +85,7 @@ test("Pi image requests pass the session and signal and never save failed or tex
   t.mock.method(modelRegistry, "generateImages", generate);
   const failed = await run({ output }, controller.signal);
   assert.equal(failed.isError, true);
+  assert.equal(failed.structuredContent, undefined); // keep failed calls as rejections in codemode
   assert.equal(failed.usage?.totalTokens, 3);
   assert.deepEqual(failed.content, [{ type: "text", text: "Image generation error: service unavailable" }]);
   const empty = await run({ output }, controller.signal);
